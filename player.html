@@ -1,0 +1,38 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>Duck Race – Player</title><link rel="stylesheet" href="styles.css"></head>
+<body><div class="player-wrap"><main class="player-card"><div class="player-title"><div class="pill">🦆 DUCK RACE</div><h1>SẴN SÀNG ĐUA!</h1><p class="subtitle">Nhập tên của bạn rồi vào đường đua.</p></div>
+<div id="join"><input id="name" class="input" maxlength="18" autocomplete="name" placeholder="Tên của bạn"><button id="joinBtn" class="btn join-btn">VÀO ĐƯỜNG ĐUA 🏁</button></div>
+<div id="badLink" class="error hidden">Link chưa có phòng game. Hãy quét QR đang hiển thị trên màn hình Host.</div>
+<div id="game" class="hidden"><div id="connection" class="connection-badge online">● Đã kết nối</div><div id="myDuck" class="my-duck"></div><div id="status" class="mobile-status">Chờ Host bắt đầu…</div><div id="mobileTimer" class="mobile-timer">--</div><div class="meter"><div id="meterFill" class="meter-fill"></div></div><button id="tap" class="tap" disabled>CHẠM!<small>CHẠM LIÊN TỤC ĐỂ TĂNG TỐC</small></button></div><div id="error" class="error"></div></main></div>
+<script src="/socket.io/socket.io.js"></script><script>
+const socket=io({reconnection:true,reconnectionAttempts:Infinity,reconnectionDelay:500,reconnectionDelayMax:3000,timeout:10000}),$=id=>document.getElementById(id);
+let room=null,playerId=null,lastLocal=0,lastState=null,audioCtx=null,joined=false,rejoinInFlight=false;
+const code=new URLSearchParams(location.search).get('room');
+const storageKey=code?`duckRaceSession:${code}`:null;
+let savedSession=readSession();
+if(!code){$('join').classList.add('hidden');$('badLink').classList.remove('hidden')}
+if(savedSession?.name)$('name').value=savedSession.name;
+
+function readSession(){if(!storageKey)return null;try{return JSON.parse(localStorage.getItem(storageKey)||'null')}catch{return null}}
+function saveSession(data){if(!storageKey)return;try{localStorage.setItem(storageKey,JSON.stringify(data));savedSession=data}catch{}}
+function setConnection(ok,text){const el=$('connection');if(!el)return;el.className='connection-badge '+(ok?'online':'offline');el.textContent=(ok?'● ':'● ')+(text||(ok?'Đã kết nối':'Đang kết nối lại…'))}
+function showGame(){joined=true;$('join').classList.add('hidden');$('game').classList.remove('hidden');$('error').textContent=''}
+function doJoin(name,sessionToken,automatic=false){if(!code||rejoinInFlight)return;rejoinInFlight=true;socket.emit('player:join',{code,name,sessionToken},r=>{rejoinInFlight=false;if(!r?.ok){if(!automatic)$('error').textContent=r?.error||'Không thể vào phòng.';else setConnection(false,'Chưa thể kết nối lại');return}room=r.room;playerId=r.playerId;saveSession({name:name||savedSession?.name||'',sessionToken:r.sessionToken});showGame();setConnection(true,r.reconnected?'Đã vào lại phòng':'Đã kết nối');render(r.room)})}
+
+$('joinBtn').onclick=()=>{ensureAudio();const name=$('name').value.trim();doJoin(name,savedSession?.sessionToken||null,false)};
+socket.on('connect',()=>{if(joined||savedSession?.sessionToken){setConnection(false,'Đang khôi phục phiên…');doJoin(savedSession?.name||$('name').value.trim(),savedSession?.sessionToken||null,true)}});
+socket.on('disconnect',()=>{if(joined){setConnection(false,'Mất mạng – đang kết nối lại…');$('tap').disabled=true;$('status').textContent='🟠 Mất kết nối tạm thời…'}});
+socket.io.on('reconnect_attempt',()=>{if(joined)setConnection(false,'Đang kết nối lại…')});
+socket.on('room:update',r=>{if(room&&r.code===room.code){room=r;render(r)}});
+
+function duckSvg(color){return `<svg class="duck-svg" viewBox="0 0 120 90"><ellipse cx="48" cy="56" rx="39" ry="25" fill="${color}" stroke="#10213f" stroke-width="4"/><circle cx="79" cy="34" r="22" fill="${color}" stroke="#10213f" stroke-width="4"/><circle cx="86" cy="28" r="4" fill="#10213f"/><path d="M96 37 L119 44 L96 50 Z" fill="#ff9f32" stroke="#10213f" stroke-width="3"/><path d="M28 52 Q50 34 67 55 Q50 72 28 62Z" fill="#fff7"/><path d="M10 58 Q0 51 7 42 Q17 48 24 55" fill="${color}" stroke="#10213f" stroke-width="4"/></svg>`}
+function tap(e){if(!room||room.state!=='racing'||!socket.connected)return;const now=Date.now();if(now-lastLocal<35)return;lastLocal=now;socket.emit('player:tap',{code:room.code});if(navigator.vibrate)navigator.vibrate(8);$('tap').classList.add('hit');setTimeout(()=>$('tap').classList.remove('hit'),60);spark(e);tapSound()}
+$('tap').addEventListener('pointerdown',tap,{passive:true});
+function render(r){const me=r.players.find(p=>p.id===playerId);if(!me)return;$('myDuck').innerHTML=duckSvg(me.color)+`<b>${esc(me.name)}</b>`;$('meterFill').style.width=Math.min(100,me.progress)+'%';$('tap').disabled=r.state!=='racing'||!!me.finishAt||!socket.connected;if(r.state==='lobby'){$('status').textContent='✅ Đã vào phòng – chờ Host bắt đầu';$('mobileTimer').textContent='--'}if(r.state==='countdown'){$('status').textContent='CHUẨN BỊ!';countdown(r)}if(r.state==='racing'){$('status').textContent=socket.connected?'🔥 TAP THẬT NHANH!':'🟠 Đang kết nối lại…';timer(r)}if(r.state==='finished'){const rank=(r.rankedIds||[]).indexOf(playerId)+1;$('status').textContent=r.winnerId===playerId?'🏆 BẠN THẮNG!':rank?`Hạng #${rank}!`:'Hết giờ!';$('mobileTimer').textContent='00s';$('tap').disabled=true;if(lastState!=='finished')finishSound(r.winnerId===playerId)}lastState=r.state}
+function countdown(r){clearInterval(window.pt);let last=null;const f=()=>{const n=Math.max(1,Math.ceil((r.startsAt-Date.now())/1000));$('mobileTimer').textContent=n;if(n!==last){tone(420+n*60,.08);last=n}};f();window.pt=setInterval(f,100)}
+function timer(r){clearInterval(window.pt);const f=()=>{$('mobileTimer').textContent=Math.max(0,Math.ceil((r.endsAt-Date.now())/1000))+'s'};f();window.pt=setInterval(f,100)}
+function spark(e){const b=$('tap'),rect=b.getBoundingClientRect();for(let i=0;i<5;i++){const s=document.createElement('i');s.className='spark';s.style.left=((e?.clientX||rect.left+rect.width/2)-rect.left)+'px';s.style.top=((e?.clientY||rect.top+rect.height/2)-rect.top)+'px';s.style.setProperty('--x',(Math.random()*90-45)+'px');s.style.setProperty('--y',(Math.random()*-90-20)+'px');b.appendChild(s);setTimeout(()=>s.remove(),500)}}
+function ensureAudio(){if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();audioCtx.resume?.()}
+function tone(freq,dur=.05,type='sine',gain=.03){if(!audioCtx)return;const o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type=type;o.frequency.value=freq;g.gain.setValueAtTime(gain,audioCtx.currentTime);g.gain.exponentialRampToValueAtTime(.001,audioCtx.currentTime+dur);o.connect(g).connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+dur)}
+function tapSound(){tone(250+Math.random()*80,.025,'square',.012)}function finishSound(win){if(win){[523,659,784,1047].forEach((f,i)=>setTimeout(()=>tone(f,.2,'triangle',.06),i*100))}else tone(260,.3,'sine',.04)}
+function esc(s){return String(s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
+</script></body></html>
